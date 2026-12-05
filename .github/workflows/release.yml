@@ -14,9 +14,6 @@ permissions:
   contents: read
 
 jobs:
-  # -----------------------------------------------------------------
-  # 1) Version lesen und prüfen, ob das Release schon existiert
-  # -----------------------------------------------------------------
   check:
     name: Check version
     runs-on: ubuntu-latest
@@ -43,9 +40,6 @@ jobs:
           fi
           echo "Release $VERSION_TAG does not exist. Continuing..."
 
-  # -----------------------------------------------------------------
-  # 2) Plugin-ZIP bauen
-  # -----------------------------------------------------------------
   build:
     name: Build package
     needs: check
@@ -69,9 +63,6 @@ jobs:
           name: plugin-zip
           path: ${{ env.PLUGIN_NAME }}.zip
 
-  # -----------------------------------------------------------------
-  # 3) GitHub Release erstellen
-  # -----------------------------------------------------------------
   release:
     name: GitHub Release
     needs: [check, build]
@@ -109,9 +100,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # -----------------------------------------------------------------
-  # 4) Pelican Hub: Version aus diesem Commit syncen
-  # -----------------------------------------------------------------
   pelican-sync:
     name: Pelican Sync
     needs: [check, release]
@@ -151,9 +139,6 @@ jobs:
           echo "version_id=$VERSION_ID" >> "$GITHUB_OUTPUT"
           echo "Pelican version id: $VERSION_ID"
 
-  # -----------------------------------------------------------------
-  # 5) Pelican Hub: Version zur Review einreichen
-  # -----------------------------------------------------------------
   pelican-submit:
     name: Pelican Submit
     needs: [check, pelican-sync]
