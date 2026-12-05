@@ -1,1 +1,1 @@
-Update to 1.5.0 to add the api_version (1) for the RC1-release.
+Update to 1.5.1 to fix the totally optional website url for the new pelican.dev website.
