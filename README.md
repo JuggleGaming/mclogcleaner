@@ -1,6 +1,6 @@
 <img src=".github/pictures/banner.png">
 
-[![GitHub Release](https://img.shields.io/github/v/release/jugglegaming/mclogcleaner?style=flat-square&color=00CCF2)](https://hub.pelican.dev/plugins/mclogcleaner)
+[![GitHub Release](https://img.shields.io/github/v/release/jugglegaming/mclogcleaner?style=flat-square&color=00CCF2)](https://pelican.dev/plugins/mclogcleaner)
 
 
 McLogCleaner deletes all `.log.gz` files and crash reports from the server’s `logs` and `crash-reports` folder.
@@ -9,7 +9,7 @@ McLogCleaner deletes all `.log.gz` files and crash reports from the server’s `
 
 ## Setup
 
-You install the latest version of McLogCleaner via the [Pelican Hub](https://hub.pelican.dev/plugins/mclogcleaner).
+You install the latest version of McLogCleaner via the [Pelican Hub](https://pelican.dev/plugins/mclogcleaner).
 
 If you want to install McLogCleaner manually, you can [download the latest release](https://github.com/JuggleGaming/mclogcleaner/releases/latest/download/mclogcleaner.zip) directly.
 
