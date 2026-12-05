@@ -1,4 +1,4 @@
-name: Create Release and Package Artifact
+name: Create Release and Publish to Pelican Hub
 
 on:
   push:
@@ -6,16 +6,22 @@ on:
       - main
 
 env:
+  PLUGIN_NAME: mclogcleaner
   PELICAN_API: https://pelican.dev/api
   PELICAN_PLUGIN_SLUG: mclogcleaner
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: write # Erlaubt es dem Workflow, sich selbst abzubrechen
+permissions:
+  contents: read
 
+jobs:
+  # -----------------------------------------------------------------
+  # 1) Version lesen und prüfen, ob das Release schon existiert
+  # -----------------------------------------------------------------
+  check:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.get_version.outputs.version }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -24,57 +30,97 @@ jobs:
         id: get_version
         run: |
           VERSION=$(jq -r '.version' plugin.json)
-          echo "version=v$VERSION" >> $GITHUB_OUTPUT
+          echo "version=v$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Check if release already exists
-        id: check_release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_TAG: ${{ steps.get_version.outputs.version }}
         run: |
-          VERSION_TAG="${{ steps.get_version.outputs.version }}"
-          if gh release view "$VERSION_TAG" > /dev/null 2>&1; then
-            echo "::error::Release $VERSION_TAG already exists! Workflow cancelled. Please adjust the version."
-            gh run cancel ${{ github.run_id }}
-            sleep 10
+          if gh release view "$VERSION_TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            echo "::error::Release $VERSION_TAG already exists! Please adjust the version."
             exit 1
-          else
-            echo "Release $VERSION_TAG does not exist. Continuing..."
           fi
+          echo "Release $VERSION_TAG does not exist. Continuing..."
+
+  # -----------------------------------------------------------------
+  # 2) Plugin-ZIP bauen
+  # -----------------------------------------------------------------
+  build:
+    name: Build package
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Prepare Folder and Filter Files
+        run: |
+          mkdir "$PLUGIN_NAME"
+          shopt -s extglob
+          mv !(${PLUGIN_NAME}|CHANGELOG.md) "$PLUGIN_NAME"/
+
+      - name: Zip the Folder
+        run: zip -r "$PLUGIN_NAME.zip" "$PLUGIN_NAME"/
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-zip
+          path: ${{ env.PLUGIN_NAME }}.zip
+
+  # -----------------------------------------------------------------
+  # 3) GitHub Release erstellen
+  # -----------------------------------------------------------------
+  release:
+    name: GitHub Release
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-zip
 
       - name: Read CHANGELOG.md for Release Notes
         id: read_changelog
         run: |
           if [ -f "CHANGELOG.md" ]; then
-            echo "body<<{delimiter}" >> $GITHUB_OUTPUT
-            cat CHANGELOG.md >> $GITHUB_OUTPUT
-            echo "" >> $GITHUB_OUTPUT
-            echo "{delimiter}" >> $GITHUB_OUTPUT
+            echo "body<<{delimiter}" >> "$GITHUB_OUTPUT"
+            cat CHANGELOG.md >> "$GITHUB_OUTPUT"
+            echo "" >> "$GITHUB_OUTPUT"
+            echo "{delimiter}" >> "$GITHUB_OUTPUT"
           else
-            echo "body=Automatically generated release notes for version ${{ steps.get_version.outputs.version }}" >> $GITHUB_OUTPUT
+            echo "body=Automatically generated release notes for version ${{ needs.check.outputs.version }}" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Prepare Folder and Filter Files
-        run: |
-          mkdir mclogcleaner
-          shopt -s extglob
-          mv !(mclogcleaner|CHANGELOG.md) mclogcleaner/
-
-      - name: Zip the Folder
-        run: |
-          zip -r mclogcleaner.zip mclogcleaner/
 
       - name: Create GitHub Release and Upload Asset
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.get_version.outputs.version }}
-          name: "Release ${{ steps.get_version.outputs.version }}"
+          tag_name: ${{ needs.check.outputs.version }}
+          name: "Release ${{ needs.check.outputs.version }}"
           body: ${{ steps.read_changelog.outputs.body }}
-          files: mclogcleaner.zip
+          files: ${{ env.PLUGIN_NAME }}.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          
+
+  # -----------------------------------------------------------------
+  # 4) Pelican Hub: Version aus diesem Commit syncen
+  # -----------------------------------------------------------------
+  pelican-sync:
+    name: Pelican Sync
+    needs: [check, release]
+    runs-on: ubuntu-latest
+    outputs:
+      version_id: ${{ steps.sync.outputs.version_id }}
+    steps:
       - name: Sync version on Pelican Hub
-        id: pelican_sync
+        id: sync
         env:
           PELICAN_API_KEY: ${{ secrets.PELICAN_API_KEY }}
         run: |
@@ -104,17 +150,27 @@ jobs:
           fi
           echo "version_id=$VERSION_ID" >> "$GITHUB_OUTPUT"
           echo "Pelican version id: $VERSION_ID"
-          
+
+  # -----------------------------------------------------------------
+  # 5) Pelican Hub: Version zur Review einreichen
+  # -----------------------------------------------------------------
+  pelican-submit:
+    name: Pelican Submit
+    needs: [check, pelican-sync]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
       - name: Submit version for review on Pelican Hub
         env:
           PELICAN_API_KEY: ${{ secrets.PELICAN_API_KEY }}
-          VERSION_ID: ${{ steps.pelican_sync.outputs.version_id }}
-          VERSION_TAG: ${{ steps.get_version.outputs.version }}
+          VERSION_ID: ${{ needs.pelican-sync.outputs.version_id }}
+          VERSION_TAG: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
 
-          # Changelog: CHANGELOG.md (liegt noch im Root), sonst Fallback.
-          # Die API verlangt 10 bis 50000 Zeichen.
+          # Changelog aus CHANGELOG.md, sonst Fallback (API: 10 bis 50000 Zeichen)
           if [ -f CHANGELOG.md ] && [ "$(wc -m < CHANGELOG.md)" -ge 10 ]; then
             BODY=$(jq -n --rawfile c CHANGELOG.md '{changelog: ($c[0:50000])}')
           else
