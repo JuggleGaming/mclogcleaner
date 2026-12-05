@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+env:
+  PELICAN_API: https://pelican.dev/api
+  PELICAN_PLUGIN_SLUG: mclogcleaner
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -68,3 +72,67 @@ jobs:
           files: mclogcleaner.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
+      - name: Sync version on Pelican Hub
+        id: pelican_sync
+        env:
+          PELICAN_API_KEY: ${{ secrets.PELICAN_API_KEY }}
+        run: |
+          set -euo pipefail
+          BODY=$(jq -n --arg commit "${{ github.sha }}" '{commit: $commit}')
+
+          HTTP_CODE=$(curl -sS -o response.json -w '%{http_code}' \
+            -X POST "$PELICAN_API/plugins/$PELICAN_PLUGIN_SLUG/versions/sync" \
+            -H "Authorization: Bearer $PELICAN_API_KEY" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -d "$BODY")
+
+          echo "Sync HTTP status: $HTTP_CODE"
+          cat response.json; echo
+
+          # 201 = neue Version angelegt, 200 = Commit war schon gesynct
+          if [ "$HTTP_CODE" != "200" ] && [ "$HTTP_CODE" != "201" ]; then
+            echo "::error::Pelican sync failed (HTTP $HTTP_CODE)"
+            exit 1
+          fi
+
+          VERSION_ID=$(jq -r '.id // .data.id // empty' response.json)
+          if [ -z "$VERSION_ID" ]; then
+            echo "::error::Could not read version id from Pelican response"
+            exit 1
+          fi
+          echo "version_id=$VERSION_ID" >> "$GITHUB_OUTPUT"
+          echo "Pelican version id: $VERSION_ID"
+          
+      - name: Submit version for review on Pelican Hub
+        env:
+          PELICAN_API_KEY: ${{ secrets.PELICAN_API_KEY }}
+          VERSION_ID: ${{ steps.pelican_sync.outputs.version_id }}
+          VERSION_TAG: ${{ steps.get_version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          # Changelog: CHANGELOG.md (liegt noch im Root), sonst Fallback.
+          # Die API verlangt 10 bis 50000 Zeichen.
+          if [ -f CHANGELOG.md ] && [ "$(wc -m < CHANGELOG.md)" -ge 10 ]; then
+            BODY=$(jq -n --rawfile c CHANGELOG.md '{changelog: ($c[0:50000])}')
+          else
+            BODY=$(jq -n --arg c "Release $VERSION_TAG" '{changelog: $c}')
+          fi
+
+          HTTP_CODE=$(curl -sS -o response.json -w '%{http_code}' \
+            -X POST "$PELICAN_API/plugins/$PELICAN_PLUGIN_SLUG/versions/$VERSION_ID/submit" \
+            -H "Authorization: Bearer $PELICAN_API_KEY" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -d "$BODY")
+
+          echo "Submit HTTP status: $HTTP_CODE"
+          cat response.json; echo
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::error::Pelican submit failed (HTTP $HTTP_CODE)"
+            exit 1
+          fi
+          echo "Version $VERSION_TAG (id $VERSION_ID) submitted for review on Pelican Hub."
