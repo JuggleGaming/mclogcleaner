@@ -7,7 +7,7 @@
     "description": "Clean up your Minecraft-files with ease",
     "category": "plugin",
     "url": "https://pelican.dev/plugins/mclogcleaner",
-    "update_url": "https://pelican.dev/plugins/mclogcleaner/update.json",
+    "update_url": "https://hub.pelican.dev/plugins/mclogcleaner/update.json",
     "namespace": "JuggleGaming\\McLogCleaner",
     "class": "McLogCleanerPlugin",
     "panels": null,
