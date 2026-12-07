@@ -1,25 +1,36 @@
 <?php
 
-$defaultMode = (string) env('MCLOGCLEANER_DEFAULT_MODE', '7');
-$defaultMode = $defaultMode === 'custom' ? 'custom' : (int) $defaultMode;
+$rawMode = trim((string) env('MCLOGCLEANER_DEFAULT_MODE', '7'));
+$defaultMode = match ($rawMode) {
+    'custom' => 'custom',
+    '7', '30', '-1' => (int) $rawMode,
+    default => 7,
+};
 
-$defaultCustomDays = (int) env('MCLOGCLEANER_DEFAULT_CUSTOM_DAYS', 14);
 
-$defaultAction = (string) env('MCLOGCLEANER_DEFAULT_ACTION', 'delete');
+$customDays = filter_var(
+    trim((string) env('MCLOGCLEANER_DEFAULT_CUSTOM_DAYS', '14')),
+    FILTER_VALIDATE_INT,
+    ['options' => ['min_range' => 1, 'max_range' => 1095]],
+);
+$defaultCustomDays = $customDays === false ? 14 : $customDays;
+
+$rawAction = trim((string) env('MCLOGCLEANER_DEFAULT_ACTION', 'delete'));
+$defaultAction = $rawAction === 'archive' ? 'archive' : 'delete';
 
 $defaultTargets = array_values(array_intersect(
     ['logs', 'crashes'],
-    explode(',', (string) env('MCLOGCLEANER_DEFAULT_TARGETS', 'logs')),
+    array_map('trim', explode(',', (string) env('MCLOGCLEANER_DEFAULT_TARGETS', 'logs'))),
 ));
 
 return [
     'mclogcleaner_text_enabled' => filter_var(env('MCLOGCLEANER_TEXT_ENABLED', true), FILTER_VALIDATE_BOOL),
 
-    'default_mode' => in_array($defaultMode, [7, 30, -1, 'custom'], true) ? $defaultMode : 7,
+    'default_mode' => $defaultMode,
 
-    'default_custom_days' => min(1095, max(1, $defaultCustomDays)),
+    'default_custom_days' => $defaultCustomDays,
 
     'default_targets' => $defaultTargets ?: ['logs'],
 
-    'default_action' => in_array($defaultAction, ['delete', 'archive'], true) ? $defaultAction : 'delete',
+    'default_action' => $defaultAction,
 ];
