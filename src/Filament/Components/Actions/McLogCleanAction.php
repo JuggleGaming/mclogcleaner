@@ -2,9 +2,8 @@
 
 namespace JuggleGaming\McLogCleaner\Filament\Components\Actions;
 
+use App\Enums\SubuserPermission;
 use App\Models\Server;
-use Carbon\Carbon;
-use Exception;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\CheckboxList;
@@ -13,7 +12,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Support\Enums\Size;
-use Illuminate\Support\Facades\Http;
+use JuggleGaming\McLogCleaner\Services\LogCleaner;
 
 class McLogCleanAction extends Action
 {
@@ -38,8 +37,16 @@ class McLogCleanAction extends Action
             return ! in_array('mclogcleaner', $features, true);
         });
 
+        $this->authorize(function () {
+            $server = Filament::getTenant();
+
+            return $server
+                && user()?->can(SubuserPermission::FileRead, $server)
+                && user()?->can(SubuserPermission::FileDelete, $server);
+        });
+
         $this->label(function () {
-            return config('mclogcleaner.mclogcleaner_text_enabled') ? trans('mclogcleaner::cleaner.button.delete_logs_label') : '';
+            return config('mclogcleaner.mclogcleaner_text_enabled') ? trans('mclogcleaner::cleaner.button.cleanup_label') : '';
         });
 
         $this->icon('tabler-trash');
@@ -47,8 +54,8 @@ class McLogCleanAction extends Action
         $this->size(Size::ExtraLarge);
         $this->requiresConfirmation()
             ->modalHeading('McLogCleaner')
-            ->modalDescription(fn () => trans('mclogcleaner::cleaner.button.delete_logs_description'))
-            ->modalSubmitActionLabel(fn () => trans('mclogcleaner::cleaner.button.delete_logs_label'))
+            ->modalDescription(fn () => trans('mclogcleaner::cleaner.button.cleanup_description'))
+            ->modalSubmitActionLabel(fn () => trans('mclogcleaner::cleaner.button.cleanup_label'))
             ->form([
                 CheckboxList::make('targets')
                     ->label(fn () => trans('mclogcleaner::cleaner.button.delete_choose_label'))
@@ -56,28 +63,32 @@ class McLogCleanAction extends Action
                         'logs' => __('mclogcleaner::cleaner.button.delete_choose_logs'),
                         'crashes' => __('mclogcleaner::cleaner.button.delete_choose_crash'),
                     ])
-                    ->default(['logs'])
+                    ->default(fn () => config('mclogcleaner.default_targets', ['logs']))
                     ->required(),
 
                 Select::make('action_type')
                     ->label(fn () => trans('mclogcleaner::cleaner.button.action'))
-                    ->options(fn () => [
+                    ->options(fn () => array_filter([
                         'delete' => __('mclogcleaner::cleaner.button.action_delete'),
-                        'archive' => __('mclogcleaner::cleaner.button.action_archive'),
-                    ])
-                    ->default('delete')
+                        'archive' => self::canArchive()
+                            ? __('mclogcleaner::cleaner.button.action_archive')
+                            : null,
+                    ]))
+                    ->default(fn () => config('mclogcleaner.default_action') === 'archive' && self::canArchive()
+                        ? 'archive'
+                        : 'delete')
                     ->required()
                     ->reactive(),
 
                 Select::make('mode')
-                    ->label(fn () => trans('mclogcleaner::cleaner.button.delete_logs_label'))
+                    ->label(fn () => trans('mclogcleaner::cleaner.button.min_age_label'))
                     ->options(fn () => [
                         7 => __('mclogcleaner::cleaner.button.delete_older_than_7'),
                         30 => __('mclogcleaner::cleaner.button.delete_older_than_30'),
                         -1 => __('mclogcleaner::cleaner.button.delete_all'),
                         'custom' => __('mclogcleaner::cleaner.button.delete_custom'),
                     ])
-                    ->default(7)
+                    ->default(fn () => config('mclogcleaner.default_mode', 7))
                     ->required()
                     ->reactive(),
 
@@ -87,6 +98,7 @@ class McLogCleanAction extends Action
                     ->minValue(1)
                     ->maxValue(1095)
                     ->placeholder('14')
+                    ->default(fn () => config('mclogcleaner.default_custom_days', 14))
                     ->required(fn ($get) => $get('mode') === 'custom')
                     ->visible(fn ($get) => $get('mode') === 'custom'),
 
@@ -106,6 +118,8 @@ class McLogCleanAction extends Action
             $actionType = $data['action_type'] ?? 'delete';
             $isDryRun = $data['dry_run'] ?? false;
 
+            abort_if($actionType === 'archive' && ! self::canArchive(), 403);
+
             if ($mode !== 'custom') {
                 $mode = (int) $mode;
             }
@@ -117,72 +131,25 @@ class McLogCleanAction extends Action
                 $days = $mode;
             }
 
-            $threshold = now()->subDays($days)->startOfDay();
+            $cleaner = app(LogCleaner::class);
 
-            $logsToDelete = [];
-            $crashesToDelete = [];
-            $readErrors = [];
             try {
-                if (in_array('logs', $targets, true)) {
-                    try {
-                        $logFiles = Http::daemon($server->node)
-                            ->get("/api/servers/{$server->uuid}/files/list-directory", [
-                                'directory' => 'logs',
-                            ])
-                            ->throw()
-                            ->json();
-                        if (is_array($logFiles)) {
-                            $logsToDelete = collect($logFiles)
-                                ->filter(fn ($file) => str_ends_with($file['name'], '.log.gz'))
-                                ->filter(function ($file) use ($days, $threshold) {
-                                    if ($days === 0) return true;
-                                    $logDate = $this->extractLogDate($file['name']);
-                                    return $logDate ? $logDate->lessThan($threshold) : false;
-                                })
-                                ->pluck('name')
-                                ->all();
-                        }
-                    } catch (\Throwable $e) {
-                        report($e);
-                        $readErrors[] = 'logs';
-                    }
-                }
-
-                if (in_array('crashes', $targets, true)) {
-                    try {
-                        $crashFiles = Http::daemon($server->node)
-                            ->get("/api/servers/{$server->uuid}/files/list-directory", [
-                                'directory' => 'crash-reports',
-                            ])
-                            ->throw()
-                            ->json();
-                        if (is_array($crashFiles)) {
-                            $crashesToDelete = collect($crashFiles)
-                                ->filter(fn ($file) => str_starts_with($file['name'], 'crash-') && str_ends_with($file['name'], '.txt'))
-                                ->filter(function ($file) use ($days, $threshold) {
-                                    if ($days === 0) return true;
-                                    $crashDate = $this->extractLogDate($file['name']);
-                                    return $crashDate ? $crashDate->lessThan($threshold) : false;
-                                })
-                                ->pluck('name')
-                                ->all();
-                        }
-                    } catch (\Throwable $e) {
-                        report($e);
-                        $readErrors[] = 'crash-reports';
-                    }
-                }
-
-                if (! empty($readErrors) && empty($logsToDelete) && empty($crashesToDelete)) {
-                    throw new \RuntimeException('Could not read selected directories: '.implode(', ', $readErrors));
-                }
-
-                $allFilesWithPaths = array_merge(
-                    array_map(fn($name) => 'logs/' . $name, $logsToDelete),
-                    array_map(fn($name) => 'crash-reports/' . $name, $crashesToDelete)
+                $candidates = $cleaner->findFiles(
+                    $server,
+                    logs: in_array('logs', $targets, true),
+                    crashes: in_array('crashes', $targets, true),
+                    days: $days === 0 ? null : $days,
                 );
 
-                if (empty($allFilesWithPaths)) {
+                foreach ($candidates->errors as $error) {
+                    report($error);
+                }
+
+                if (! empty($candidates->errors) && $candidates->isEmpty()) {
+                    throw new \RuntimeException('Could not read selected directories: ' . implode(', ', array_keys($candidates->errors)));
+                }
+
+                if ($candidates->isEmpty()) {
                     Notification::make()
                         ->title('McLogCleaner')
                         ->body(trans('mclogcleaner::cleaner.button.no_logs_found'))
@@ -191,58 +158,45 @@ class McLogCleanAction extends Action
                     return;
                 }
 
+                $count = $candidates->count();
+
                 if ($isDryRun) {
+                    $dryRunMessage = trans('mclogcleaner::cleaner.button.dryrun_successful', ['count' => $count]);
+
+                    // Archiving keeps the data, so no space would be freed.
+                    if ($actionType !== 'archive') {
+                        $dryRunMessage .= ' ' . trans('mclogcleaner::cleaner.button.space_would_be_freed', [
+                            'size' => convert_bytes_to_readable($candidates->bytes),
+                        ]);
+                    }
+
                     Notification::make()
                         ->title('McLogCleaner ' . trans('mclogcleaner::cleaner.button.dryrun_label'))
-                        ->body(trans('mclogcleaner::cleaner.button.dryrun_successful', [
-                                'count' => count($allFilesWithPaths),
-                            ]))
+                        ->body(e($dryRunMessage) . self::fileListHtml($candidates->paths()))
                         ->info()
+                        ->persistent()
                         ->send();
                     return;
                 }
 
                 if ($actionType === 'archive') {
-                    $timestamp = now()->format('Y-m-d_H-i-s');
-
-                    if (!empty($logsToDelete)) {
-                        Http::daemon($server->node)
-                            ->post("/api/servers/{$server->uuid}/files/compress", [
-                                'root' => '/logs',
-                                'files' => $logsToDelete,
-                                'name' => "archive-logs-{$timestamp}" // Endung angepasst
-                            ])->throw();
-                    }
-
-                    if (!empty($crashesToDelete)) {
-                        Http::daemon($server->node)
-                            ->post("/api/servers/{$server->uuid}/files/compress", [
-                                'root' => '/crash-reports',
-                                'files' => $crashesToDelete,
-                                'name' => "archive-crashes-{$timestamp}" // Endung angepasst
-                            ])->throw();
-                    }
+                    $cleaner->archive($server, $candidates);
                 }
 
-                Http::daemon($server->node)
-                    ->post("/api/servers/{$server->uuid}/files/delete", [
-                        'root' => '/',
-                        'files' => $allFilesWithPaths,
-                    ])
-                    ->throw();
+                $cleaner->delete($server, $candidates);
 
                 $successMessage = $actionType === 'archive'
-                    ? trans('mclogcleaner::cleaner.button.files_archived', [
-                        'count' => count($allFilesWithPaths),
-                    ])
-                    : trans('mclogcleaner::cleaner.button.files_deleted', [
-                        'count' => count($allFilesWithPaths),
-                    ]);
+                    ? trans('mclogcleaner::cleaner.button.files_archived', ['count' => $count])
+                    : trans('mclogcleaner::cleaner.button.files_deleted', ['count' => $count])
+                        . ' ' . trans('mclogcleaner::cleaner.button.space_freed', [
+                            'size' => convert_bytes_to_readable($candidates->bytes),
+                        ]);
 
                 Notification::make()
                     ->title(trans('mclogcleaner::cleaner.button.cleanup_successful'))
-                    ->body($successMessage)
+                    ->body(e($successMessage) . self::fileListHtml($candidates->paths()))
                     ->success()
+                    ->persistent()
                     ->send();
 
             } catch (\Throwable $e) {
@@ -256,12 +210,22 @@ class McLogCleanAction extends Action
         });
     }
 
-    private function extractLogDate(string $filename): ?Carbon
+    private static function fileListHtml(array $paths): string
     {
-        if (preg_match('/(\d{4}-\d{2}-\d{2})/', $filename, $matches)) {
-            $date = Carbon::createFromFormat('Y-m-d', $matches[1]);
-            return $date ? $date->startOfDay() : null;
-        }
-        return null;
+        $items = collect($paths)
+            ->map(fn (string $path) => '<li><code>' . e($path) . '</code></li>')
+            ->implode('');
+
+        return '<details style="margin-top: 0.5rem">'
+            . '<summary style="cursor: pointer">' . e(trans('mclogcleaner::cleaner.button.show_files')) . '</summary>'
+            . '<ul style="margin-top: 0.25rem; max-height: 12rem; overflow-y: auto">' . $items . '</ul>'
+            . '</details>';
+    }
+
+    private static function canArchive(): bool
+    {
+        $server = Filament::getTenant();
+
+        return $server && (bool) user()?->can(SubuserPermission::FileArchive, $server);
     }
 }
