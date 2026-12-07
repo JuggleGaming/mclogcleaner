@@ -31,6 +31,7 @@ class LogCleaner
 
             try {
                 $files = collect($this->listDirectory($server, $directory))
+                    ->filter(fn ($file) => ($file['file'] ?? false) === true)
                     ->filter(fn ($file) => $this->matchesPattern($directory, $file['name']))
                     ->filter(fn ($file) => $this->isOlderThan($file['name'], $threshold));
 
