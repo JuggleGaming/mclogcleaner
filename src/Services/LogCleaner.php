@@ -2,6 +2,7 @@
 
 namespace JuggleGaming\McLogCleaner\Services;
 
+use App\Facades\Activity;
 use App\Models\Server;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Http;
@@ -56,14 +57,22 @@ class LogCleaner
                 continue;
             }
 
-            Http::daemon($server->node)
+            $archive = Http::daemon($server->node)
                 ->timeout(60 * 15)
                 ->post("/api/servers/{$server->uuid}/files/compress", [
                     'root' => '/' . $directory,
                     'files' => $files,
                     'name' => $name,
                 ])
-                ->throw();
+                ->throw()
+                ->json();
+
+            Activity::event('server:file.compress')
+                ->subject($server)
+                ->property('name', $archive['name'] ?? $name)
+                ->property('directory', '/' . $directory)
+                ->property('files', $files)
+                ->log();
         }
     }
 
@@ -75,6 +84,18 @@ class LogCleaner
                 'files' => $candidates->paths(),
             ])
             ->throw();
+
+        foreach ([self::LOGS_DIR => $candidates->logs, self::CRASHES_DIR => $candidates->crashes] as $directory => $files) {
+            if (empty($files)) {
+                continue;
+            }
+
+            Activity::event('server:file.delete')
+                ->subject($server)
+                ->property('directory', '/' . $directory)
+                ->property('files', $files)
+                ->log();
+        }
     }
 
     private function listDirectory(Server $server, string $directory): array

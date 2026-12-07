@@ -17,14 +17,16 @@ To use this plugin, add `mclogcleaner` as a _feature_ to the egg you want to run
 
 ## Cleanup options
 
-The **Clean up logs** button appears on the console page and inside the `logs` and `crash-reports` folders of the file manager. Clicking it opens a form where you choose:
+The **Clean up logs** button appears on the console page and inside the `logs` and `crash-reports` folders of the file manager. Clicking it opens a dialog with two steps:
 
-- **Files:** logs (`.log.gz`) and/or crash reports (`crash-*.txt`)
-- **Action:** delete the files permanently, or archive them first (the originals are deleted afterwards; the archive is placed in the same folder)
-- **Minimum file age:** older than 7 days, older than 30 days, all files, or a custom number of days
-- **Dry-run:** shows which files would be affected without changing anything
+1. **Selection**
+   - **Files:** logs (`.log.gz`) and/or crash reports (`crash-*.txt`)
+   - **Minimum file age:** older than 7 days, older than 30 days, all files, or a custom number of days
+2. **Preview:** shows how many files are affected, how much space they take up and the full list of files. Nothing is changed until you click one of the two buttons:
+   - **Archive:** packs the files into an archive in the same folder and deletes the originals afterwards
+   - **Delete:** deletes the files permanently
 
-After the cleanup, a notification shows how many files were affected and how much space was freed. Click **Show files** to expand the full list of affected files.
+After the cleanup, a notification shows how many files were affected and how much space was freed. Click **Show files** to expand the full list of affected files. Every cleanup is recorded in the server's activity log.
 
 ### Permissions
 
@@ -38,10 +40,10 @@ In the plugin settings, administrators can configure:
 | ---------------------------- | -------------------------------------------------------------------------------- | ---------- |
 | Enable button text           | Shows the text next to the button icon.                                          | enabled    |
 | Preselected files            | Which file types are preselected in the form.                                    | logs       |
-| Preselected action           | Whether *delete* or *archive* is preselected.                                    | delete     |
+| Default action for the command | Whether the command deletes or archives when neither `--delete` nor `--archive` is passed. | delete |
 | Preselected minimum file age | 7 days, 30 days, all files, or a custom number of days (1–1095).                 | 7 days     |
 
-The preselected action falls back to *delete* for users without the archive permission. The settings are also used by the command below whenever the matching option is omitted.
+The settings are also used by the command below whenever the matching option is omitted.
 
 ## Command usage
 
