@@ -3,39 +3,46 @@
 namespace JuggleGaming\McLogCleaner\Console\Commands;
 
 use App\Models\Server;
-use Carbon\Carbon;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Http;
+use JuggleGaming\McLogCleaner\Services\LogCleaner;
 
 class CleanLogsCommand extends Command
 {
     protected $signature = 'mclogcleaner:clean
                             {server_uuid : The UUID of the server}
-                            {--days=7 : Only process files older than this number of days}
-                            {--logs : Only delete log files}
-                            {--crashes : Only delete crash reports}
-                            {--dry-run : Simulate cleanup without deleting files}';
+                            {--days= : Only process files older than this number of days (default: plugin setting)}
+                            {--all : Process all matching files regardless of their age}
+                            {--logs : Only process log files}
+                            {--crashes : Only process crash reports}
+                            {--archive : Archive the files before deleting them}
+                            {--delete : Delete the files without archiving them}
+                            {--dry-run : Simulate the cleanup without changing any files}';
 
     protected $description = 'Cleans up old Minecraft logs and crash reports for a specific server using its UUID';
 
-    public function handle(): int
+    public function handle(LogCleaner $cleaner): int
     {
-        $serverUuid = $this->argument('server_uuid');
-        $days = (int) $this->option('days');
-        if ($days < 0) {
-            $this->error('--days must be 0 or greater.');
+        if ($this->option('all') && $this->option('days') !== null) {
+            $this->error('--all and --days cannot be combined.');
             return Command::FAILURE;
         }
-        $isDryRun = $this->option('dry-run');
 
-        $cleanLogs = $this->option('logs');
-        $cleanCrashes = $this->option('crashes');
-
-        if (! $cleanLogs && ! $cleanCrashes) {
-            $cleanLogs = true;
-            $cleanCrashes = true;
+        if ($this->option('archive') && $this->option('delete')) {
+            $this->error('--archive and --delete cannot be combined.');
+            return Command::FAILURE;
         }
 
+        $days = $this->resolveDays();
+        if ($days === false) {
+            $this->error('--days must be a whole number of 0 or greater.');
+            return Command::FAILURE;
+        }
+
+        [$cleanLogs, $cleanCrashes] = $this->resolveTargets();
+        $archive = $this->resolveArchive();
+        $isDryRun = (bool) $this->option('dry-run');
+
+        $serverUuid = $this->argument('server_uuid');
         $server = Server::where('uuid', $serverUuid)->first();
 
         if (! $server) {
@@ -43,116 +50,59 @@ class CleanLogsCommand extends Command
             return Command::FAILURE;
         }
 
-        $threshold = now()->subDays($days)->startOfDay();
-
-        $targets = [];
-
-        if ($cleanLogs) {
-            $targets[] = 'Logs';
-        }
-
-        if ($cleanCrashes) {
-            $targets[] = 'Crash Reports';
-        }
+        $targets = array_filter([
+            $cleanLogs ? 'logs' : null,
+            $cleanCrashes ? 'crash reports' : null,
+        ]);
 
         $this->info(sprintf(
-            "Searching %s older than %d days on server '%s'...",
+            "Searching %s%s on server '%s' (action: %s)...",
             implode(' and ', $targets),
-            $days,
-            $server->name
+            $days === null ? ' of any age' : " older than {$days} days",
+            $server->name,
+            $archive ? 'archive' : 'delete',
         ));
 
         try {
-            $filesToDelete = [];
+            $candidates = $cleaner->findFiles($server, $cleanLogs, $cleanCrashes, $days);
 
-            if ($cleanLogs) {
-                try {
-                    $logFiles = Http::daemon($server->node)
-                        ->get("/api/servers/{$server->uuid}/files/list-directory", [
-                            'directory' => 'logs',
-                        ])
-                        ->throw()
-                        ->json();
-
-                    if (is_array($logFiles)) {
-                        $filesToDelete = array_merge(
-                            $filesToDelete,
-                            collect($logFiles)
-                                ->filter(fn ($file) => str_ends_with($file['name'], '.log.gz'))
-                                ->filter(function ($file) use ($threshold) {
-                                    $date = $this->extractDate($file['name']);
-                                    return $date && $date->lessThan($threshold);
-                                })
-                                ->map(fn ($file) => 'logs/' . $file['name'])
-                                ->all()
-                        );
-                    }
-                } catch (\Throwable $e) {
-                    $this->warn('Could not read logs: ' . $e->getMessage());
-                }
+            foreach ($candidates->errors as $directory => $error) {
+                $label = $directory === LogCleaner::LOGS_DIR ? 'logs' : 'crash reports';
+                $this->warn("Could not read {$label}: " . $error->getMessage());
             }
 
-            if ($cleanCrashes) {
-                try {
-                    $crashFiles = Http::daemon($server->node)
-                        ->get("/api/servers/{$server->uuid}/files/list-directory", [
-                            'directory' => 'crash-reports',
-                        ])
-                        ->throw()
-                        ->json();
-
-                    if (is_array($crashFiles)) {
-                        $filesToDelete = array_merge(
-                            $filesToDelete,
-                            collect($crashFiles)
-                                ->filter(fn ($file) =>
-                                    str_starts_with($file['name'], 'crash-')
-                                    && str_ends_with($file['name'], '.txt')
-                                )
-                                ->filter(function ($file) use ($threshold) {
-                                    $date = $this->extractDate($file['name']);
-                                    return $date && $date->lessThan($threshold);
-                                })
-                                ->map(fn ($file) => 'crash-reports/' . $file['name'])
-                                ->all()
-                        );
-                    }
-                } catch (\Throwable $e) {
-                    $this->warn('Could not read crash reports: ' . $e->getMessage());
-                }
-            }
-
-            $count = count($filesToDelete);
+            $files = $candidates->paths();
+            $count = count($files);
 
             if ($count === 0) {
-                $this->info('No files were found, that could be deleted.');
+                $this->info('No files were found that match the selection.');
                 return Command::SUCCESS;
             }
+
+            $size = convert_bytes_to_readable($candidates->bytes);
 
             if ($isDryRun) {
-                $this->warn("[Dry-Run] Would delete {$count} files.");
+                $this->warn($archive
+                    ? "[Dry-Run] Would archive {$count} files."
+                    : "[Dry-Run] Would delete {$count} files ({$size} would be freed).");
                 $this->newLine();
-                foreach ($filesToDelete as $file) {
-                    $this->line(" - {$file}");
-                }
+                $this->listFiles($files);
                 return Command::SUCCESS;
             }
 
-            $this->info('Deleting the following files:');
+            $this->info($archive ? 'Archiving the following files:' : 'Deleting the following files:');
+            $this->listFiles($files);
 
-            foreach ($filesToDelete as $file) {
-                $this->line(" - {$file}");
+            if ($archive) {
+                $cleaner->archive($server, $candidates);
             }
 
-            Http::daemon($server->node)
-                ->post("/api/servers/{$server->uuid}/files/delete", [
-                    'root' => '/',
-                    'files' => $filesToDelete,
-                ])
-                ->throw();
+            $cleaner->delete($server, $candidates);
 
             $this->newLine();
-            $this->info("Successfully deleted {$count} files.");
+            $this->info($archive
+                ? "Successfully archived {$count} files."
+                : "Successfully deleted {$count} files ({$size} freed).");
 
             return Command::SUCCESS;
 
@@ -166,12 +116,66 @@ class CleanLogsCommand extends Command
         }
     }
 
-    private function extractDate(string $filename): ?Carbon
+    private function resolveDays(): int|null|false
     {
-        if (preg_match('/(\d{4}-\d{2}-\d{2})/', $filename, $matches)) {
-            $date = Carbon::createFromFormat('Y-m-d', $matches[1]);
-            return $date ? $date->startOfDay() : null;
+        if ($this->option('all')) {
+            return null;
         }
-        return null;
+
+        $option = $this->option('days');
+
+        if ($option !== null) {
+            $days = filter_var($option, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+
+            return $days === false ? false : $days;
+        }
+
+        $mode = config('mclogcleaner.default_mode', 7);
+
+        return match (true) {
+            $mode === 'custom' => (int) config('mclogcleaner.default_custom_days', 14),
+            (int) $mode === -1 => null,
+            default => (int) $mode,
+        };
+    }
+
+    /**
+     * @return array{0: bool, 1: bool} [logs, crashes]
+     */
+    private function resolveTargets(): array
+    {
+        $logs = (bool) $this->option('logs');
+        $crashes = (bool) $this->option('crashes');
+
+        if ($logs || $crashes) {
+            return [$logs, $crashes];
+        }
+
+        $defaults = config('mclogcleaner.default_targets', ['logs']);
+
+        return [in_array('logs', $defaults, true), in_array('crashes', $defaults, true)];
+    }
+
+    private function resolveArchive(): bool
+    {
+        if ($this->option('archive')) {
+            return true;
+        }
+
+        if ($this->option('delete')) {
+            return false;
+        }
+
+        return config('mclogcleaner.default_action', 'delete') === 'archive';
+    }
+
+    /**
+     * @param  list<string>  $files
+     */
+    private function listFiles(array $files): void
+    {
+        foreach ($files as $file) {
+            $this->line(" - {$file}");
+        }
     }
 }
