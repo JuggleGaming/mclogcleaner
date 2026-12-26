@@ -125,7 +125,7 @@ jobs:
           echo "Sync HTTP status: $HTTP_CODE"
           cat response.json; echo
 
-          # 201 = neue Version angelegt, 200 = Commit war schon gesynct
+          # 201 = new version created, 200 = commit was already synced
           if [ "$HTTP_CODE" != "200" ] && [ "$HTTP_CODE" != "201" ]; then
             echo "::error::Pelican sync failed (HTTP $HTTP_CODE)"
             exit 1
@@ -155,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Changelog aus CHANGELOG.md, sonst Fallback (API: 10 bis 50000 Zeichen)
+          # Changelog from CHANGELOG.md, otherwise fallback (API: 10 to 50000 characters)
           if [ -f CHANGELOG.md ] && [ "$(wc -m < CHANGELOG.md)" -ge 10 ]; then
             BODY=$(jq -n --rawfile c CHANGELOG.md '{changelog: ($c[0:50000])}')
           else
